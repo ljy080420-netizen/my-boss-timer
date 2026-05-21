@@ -1,0 +1,134 @@
+// build.gradle
+buildscript {
+    repositories {
+        jcenter()
+        maven { url = "https://maven.minecraftforge.net/" }
+    }
+    dependencies {
+        classpath 'net.minecraftforge.gradle:ForgeGradle:2.3-SNAPSHOT'
+    }
+}
+apply plugin: 'net.minecraftforge.gradle.forge'
+
+version = "1.0"
+group = "com.example.bosstimer"
+archivesBaseName = "bosstimer"
+
+sourceCompatibility = targetCompatibility = '1.8'
+compileJava.options.encoding = 'UTF-8'
+
+minecraft {
+    version = "1.12.2-14.23.5.2859"
+    runDir = "run"
+    mappings = "stable_39"
+}
+
+repositories {
+    mavenCentral()
+}
+
+// 自動將代碼填入專案中，不需手動建立多層資料夾
+tasks.register("generateSources") {
+    doLast {
+        def mainCode = '''package com.example.bosstimer;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+
+@Mod(modid = BossTimerMod.MODID, name = BossTimerMod.NAME, version = BossTimerMod.VERSION, clientSideOnly = true)
+public class BossTimerMod {
+    public static final String MODID = "bosstimer";
+    public static final String NAME = "Boss Realtime Timer";
+    public static final String VERSION = "1.0";
+
+    @Mod.Instance
+    public static BossTimerMod instance;
+
+    @Mod.EventHandler
+    public void init(FMLInitializationEvent event) {
+        MinecraftForge.EVENT_BUS.register(new BossTimerHandler());
+    }
+}'''
+
+        def handlerCode = '''package com.example.bosstimer;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.FontRenderer;
+import net.minecraft.util.text.TextComponentString;
+import net.minecraft.util.text.TextFormatting;
+import net.minecraftforge.client.event.RenderGameOverlayEvent;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.TickEvent;
+import java.time.LocalTime;
+
+public class BossTimerHandler {
+    private final Minecraft mc = Minecraft.getMinecraft();
+    private long secondsRemaining = 0;
+    private int tickCounter = 0;
+    private long lastNotifiedPeriod = -1; 
+    private int lastNotifiedThreshold = -1;
+
+    @SubscribeEvent
+    public void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || mc.world == null || mc.player == null) return;
+
+        tickCounter++;
+        if (tickCounter >= 20) {
+            tickCounter = 0;
+            LocalTime now = LocalTime.now();
+            long secondsSinceMidnight = now.toSecondOfDay();
+            long intervalSeconds = 80 * 60; // 80 分鐘 = 4800 秒
+
+            long currentPeriod = secondsSinceMidnight / intervalSeconds;
+            secondsRemaining = intervalSeconds - (secondsSinceMidnight % intervalSeconds);
+
+            checkAlerts(currentPeriod, secondsRemaining, intervalSeconds);
+        }
+    }
+
+    private void checkAlerts(long currentPeriod, long secLeft, long intervalSeconds) {
+        int[] thresholds = {300, 60, 10};
+
+        for (int threshold : thresholds) {
+            if (secLeft == threshold && (lastNotifiedPeriod != currentPeriod || lastNotifiedThreshold != threshold)) {
+                sendAlert(threshold);
+                lastNotifiedPeriod = currentPeriod;
+                lastNotifiedThreshold = threshold;
+                return;
+            }
+        }
+        
+        if (secLeft == intervalSeconds && lastNotifiedThreshold != 0) {
+             mc.player.sendMessage(new TextComponentString(TextFormatting.RED + "[Boss提示] Boss 已經刷新！"));
+             mc.ingameGUI.displayTitle(TextFormatting.RED + "Boss 已刷新！", null, 10, 40, 10);
+             lastNotifiedThreshold = 0;
+        }
+    }
+
+    private void sendAlert(int threshold) {
+        String timeString = threshold >= 60 ? (threshold / 60) + " 分鐘" : threshold + " 秒";
+        String message = TextFormatting.GOLD + "[Boss提示] 距離 Boss 刷新還剩 " + TextFormatting.RED + timeString + TextFormatting.GOLD + "！";
+        mc.player.sendMessage(new TextComponentString(message));
+        mc.ingameGUI.displayTitle(TextFormatting.YELLOW + "Boss 即將刷新", TextFormatting.RED + "剩餘 " + timeString, 10, 40, 10);
+    }
+
+    @SubscribeEvent
+    public void onRenderOverlay(RenderGameOverlayEvent.Post event) {
+        if (event.getType() == RenderGameOverlayEvent.ElementType.TEXT) {
+            long mins = secondsRemaining / 60;
+            long secs = secondsRemaining % 60;
+            String displayText = String.format("下一隻 Boss 刷新: %02d:%02d", mins, secs);
+            FontRenderer fontRenderer = mc.fontRenderer;
+            int color = (secondsRemaining <= 300) ? 0xFF5555 : 0x55FF55;
+            fontRenderer.drawStringWithShadow(displayText, 10, 10, color);
+        }
+    }
+}'''
+        
+        def srcDir = new File(projectDir, "src/main/java/com/example/bosstimer")
+        srcDir.mkdirs()
+        new File(srcDir, "BossTimerMod.java").text = mainCode
+        new File(srcDir, "BossTimerHandler.java").text = handlerCode
+    }
+}
+
+compileJava.dependsOn generateSources
